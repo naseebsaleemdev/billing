@@ -1,27 +1,33 @@
-﻿import { createAdminClient } from "@/lib/supabase/admin"
-import { isSupabaseReady } from "@/lib/supabase/config"
-import { mockInvoices } from "@/lib/supabase/mock"
+import sql from "@/lib/db"
 import { requirePrivilege } from "@/lib/auth/privileges"
-import { getSessionOrRedirect } from "@/lib/auth"
 import { InvoicesPageClient } from "./invoices-page-client"
 
+type InvoiceListRow = {
+  id: string
+  status: string | null
+  total: string | number | null
+  created_at: string | null
+  party_name: string | null
+}
+
 export default async function InvoicesListPage() {
-  // Check if user has invoices_list privilege
-  await requirePrivilege("invoices_list")
-  const invoices = await (async () => {
-    if (!isSupabaseReady()) return mockInvoices
-    const currentUser = await getSessionOrRedirect()
-    const supabase = createAdminClient()
-    const { data = [] } = await supabase
-      .from("sales_invoices")
-      .select("id, status, total, created_at, parties:party_id(name)")
-      .eq("user_id", currentUser.effectiveUserId)
-      .order("created_at", { ascending: false })
-    return (data || []).map((row: any) => ({
-      ...row,
-      party: row.parties ? (Array.isArray(row.parties) ? row.parties[0] : row.parties) : null,
-    }))
-  })()
+  const currentUser = await requirePrivilege("invoices_list")
+  const rows = await sql<InvoiceListRow[]>`
+    SELECT si.id, si.status, si.total, si.created_at, p.name AS party_name
+    FROM sales_invoices si
+    LEFT JOIN parties p
+      ON p.id = si.party_id AND p.user_id = ${currentUser.effectiveUserId}
+    WHERE si.user_id = ${currentUser.effectiveUserId}
+    ORDER BY si.created_at DESC
+  `
+
+  const invoices = rows.map((row) => ({
+    id: row.id,
+    status: row.status,
+    total: row.total === null ? null : Number(row.total),
+    created_at: row.created_at,
+    party: row.party_name ? { name: row.party_name } : null,
+  }))
 
   return (
     <div className="space-y-4 sm:space-y-6">
@@ -31,9 +37,7 @@ export default async function InvoicesListPage() {
           <p className="text-xs sm:text-sm text-muted-foreground">Review and reconcile invoices generated in the system.</p>
         </div>
       </div>
-
-      <InvoicesPageClient invoices={invoices as any} />
+      <InvoicesPageClient invoices={invoices} />
     </div>
   )
 }
-

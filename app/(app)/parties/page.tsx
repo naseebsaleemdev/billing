@@ -1,47 +1,47 @@
-﻿import { createAdminClient } from "@/lib/supabase/admin"
+import sql from "@/lib/db"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { isSupabaseReady } from "@/lib/supabase/config"
-import { mockParties } from "@/lib/supabase/mock"
 import PartyDialog from "./party-dialog"
-import { Button } from "@/components/ui/button"
 import { Users, UserCheck, Building2, DollarSign } from "lucide-react"
 import { requirePrivilege } from "@/lib/auth/privileges"
-import { getSessionOrRedirect } from "@/lib/auth"
 import { getPartyBalances } from "./actions"
 import { CurrencyDisplay } from "@/components/currency-display"
 import { PartiesPageClient } from "./parties-page-client"
 import { Suspense } from "react"
 
+type PartyRow = {
+  id: string
+  name: string
+  phone: string | null
+  address: string | null
+  type: string
+  created_at: string
+}
+
 export default async function PartiesPage({
-  searchParams,
+  searchParams: _searchParams,
 }: {
-  searchParams: { type?: string; search?: string }
+  searchParams: Promise<{ type?: string; search?: string }>
 }) {
-  // Check if user has parties privilege
-  await requirePrivilege("parties")
+  const currentUser = await requirePrivilege("parties")
+  const [parties, balances] = await Promise.all([
+    sql<PartyRow[]>`
+      SELECT id, name, phone, address, type, created_at
+      FROM parties
+      WHERE user_id = ${currentUser.effectiveUserId}
+      ORDER BY created_at DESC
+    `,
+    getPartyBalances(),
+  ])
 
-  const parties = await (async () => {
-    if (!isSupabaseReady()) return mockParties
-    const currentUser = await getSessionOrRedirect()
-    const supabase = createAdminClient()
-    const { data = [] } = await supabase
-      .from("parties")
-      .select("id, name, phone, address, type, created_at")
-      .eq("user_id", currentUser.effectiveUserId)
-      .order("created_at", { ascending: false })
-    return data
-  })()
-
-  // Get balances for all parties
-  const balances = await getPartyBalances()
-
-  // Calculate summary stats
-  const allParties = parties || []
-  const customers = allParties.filter((p) => p.type === "Customer")
-  const vendors = allParties.filter((p) => p.type === "Vendor")
-  const totalReceivable = customers.reduce((sum, c) => sum + Math.max(balances[c.id] || 0, 0), 0)
-  const totalPayable = vendors.reduce((sum, v) => sum + Math.max(balances[v.id] || 0, 0), 0)
+  const allParties = parties.map((party) => ({
+    ...party,
+    phone: party.phone || "",
+  }))
+  const customers = allParties.filter((party) => party.type === "Customer")
+  const vendors = allParties.filter((party) => party.type === "Vendor")
+  const totalReceivable = customers.reduce((sum, party) => sum + Math.max(balances[party.id] || 0, 0), 0)
+  const totalPayable = vendors.reduce((sum, party) => sum + Math.max(balances[party.id] || 0, 0), 0)
 
   return (
     <div className="space-y-4 sm:space-y-6">
@@ -53,7 +53,6 @@ export default async function PartiesPage({
         <PartyDialog />
       </div>
 
-      {/* Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <Card>
           <CardHeader className="pb-3">
@@ -98,9 +97,7 @@ export default async function PartiesPage({
           <CardContent>
             <div className="flex items-center gap-2">
               <DollarSign className="w-5 h-5 text-amber-600" />
-              <p className="text-2xl font-semibold">
-                <CurrencyDisplay amount={totalReceivable} />
-              </p>
+              <p className="text-2xl font-semibold"><CurrencyDisplay amount={totalReceivable} /></p>
             </div>
           </CardContent>
         </Card>
@@ -112,15 +109,12 @@ export default async function PartiesPage({
           <CardContent>
             <div className="flex items-center gap-2">
               <DollarSign className="w-5 h-5 text-red-600" />
-              <p className="text-2xl font-semibold">
-                <CurrencyDisplay amount={totalPayable} />
-              </p>
+              <p className="text-2xl font-semibold"><CurrencyDisplay amount={totalPayable} /></p>
             </div>
           </CardContent>
         </Card>
       </div>
 
-      {/* Client component for filters and search */}
       <Suspense fallback={<div className="text-muted-foreground">Loading...</div>}>
         <PartiesPageClient parties={allParties} balances={balances} />
       </Suspense>
